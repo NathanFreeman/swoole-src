@@ -116,11 +116,15 @@ void php_swoole_timer_rshutdown() {
     php_swoole_timer_clear_all();
 }
 
-static void timer_dtor(TimerNode *tnode) {
-    auto *fci = static_cast<Function *>(tnode->data);
+static void timer_free_callback(Function *fci) {
     sw_zend_fci_params_discard(&fci->fci);
     sw_zend_fci_cache_discard(&fci->fci_cache);
     efree(fci);
+}
+
+static void timer_dtor(TimerNode *tnode) {
+    auto *fci = static_cast<Function *>(tnode->data);
+    timer_free_callback(fci);
 }
 
 bool php_swoole_timer_clear(TimerNode *tnode) {
@@ -128,7 +132,7 @@ bool php_swoole_timer_clear(TimerNode *tnode) {
 }
 
 bool php_swoole_timer_clear_all() {
-    if (UNEXPECTED(!swoole_timer_is_available())) {
+    if (sw_unlikely(!swoole_timer_is_available())) {
         return false;
     }
 
@@ -155,7 +159,7 @@ bool php_swoole_timer_clear_all() {
 static void timer_callback(Timer *timer, TimerNode *tnode) {
     auto *fci = static_cast<Function *>(tnode->data);
 
-    if (UNEXPECTED(!fci->call(nullptr, php_swoole_is_enable_coroutine()))) {
+    if (sw_unlikely(!fci->call(nullptr, php_swoole_is_enable_coroutine()))) {
         php_swoole_error(E_WARNING, "%s->onTimeout handler error", ZSTR_VAL(swoole_timer_ce->name));
     }
 }
@@ -186,7 +190,7 @@ static void timer_add(INTERNAL_FUNCTION_PARAMETERS, bool persistent) {
     Z_PARAM_VARIADIC('*', fci->fci.params, fci->fci.param_count)
     ZEND_PARSE_PARAMETERS_END_EX(goto _failed);
 
-    if (UNEXPECTED(ms < SW_TIMER_MIN_MS)) {
+    if (sw_unlikely(ms < SW_TIMER_MIN_MS)) {
         php_swoole_fatal_error(E_WARNING, "Timer must be greater than or equal to " ZEND_TOSTR(SW_TIMER_MIN_MS));
     _failed:
         efree(fci);
@@ -194,26 +198,21 @@ static void timer_add(INTERNAL_FUNCTION_PARAMETERS, bool persistent) {
     }
 
     // On Win64, zend_long is wider than long; reject overflow before narrowing the interval.
-    if (UNEXPECTED(ms > SW_TIMER_MAX_MS)) {
+    if (sw_unlikely(ms > SW_TIMER_MAX_MS)) {
         php_swoole_fatal_error(
             E_WARNING, "Timer must be less than or equal to " ZEND_LONG_FMT, static_cast<zend_long>(SW_TIMER_MAX_MS));
         goto _failed;
     }
 
-    if (UNEXPECTED(!sw_timer() && !sw_reactor() && timer_if_use_reactor())) {
+    if (sw_unlikely(!sw_timer() && !sw_reactor() && timer_if_use_reactor())) {
         php_swoole_check_reactor();
     }
 
     /**
-     * In certain systems, such as macOS, zend_long is the long long type,
-     * and it must be explicitly converted to long.
+     * Memory for the parameters must be allocated before registering the timer.
+     * If the order is reversed—registering the timer first and then failing to
+     * allocate memory for the parameters—the timer cleanup will free the invalid memory again.
      */
-    tnode = swoole_timer_add((long) ms, persistent, timer_callback, fci);
-    if (UNEXPECTED(!tnode)) {
-        php_swoole_fatal_error(E_WARNING, "add timer failed");
-        goto _failed;
-    }
-    tnode->type = TimerNode::TYPE_USER;
     if (persistent) {
         if (fci->fci.param_count > 0) {
             auto params = static_cast<zval *>(ecalloc(fci->fci.param_count + 1, sizeof(zval)));
@@ -225,11 +224,29 @@ static void timer_add(INTERNAL_FUNCTION_PARAMETERS, bool persistent) {
             fci->fci.params = static_cast<zval *>(emalloc(sizeof(zval)));
         }
         fci->fci.param_count += 1;
-        ZVAL_LONG(fci->fci.params, tnode->id);
+        ZVAL_UNDEF(fci->fci.params);
     } else {
         sw_zend_fci_params_persist(&fci->fci);
     }
     sw_zend_fci_cache_persist(&fci->fci_cache);
+
+    /**
+     * In certain systems, such as macOS, zend_long is the long long type,
+     * and it must be explicitly converted to long.
+     */
+    tnode = swoole_timer_add((long) ms, persistent, timer_callback, fci);
+    if (sw_unlikely(!tnode)) {
+        timer_free_callback(fci);
+        php_swoole_fatal_error(E_WARNING, "add timer failed");
+        RETURN_FALSE;
+    }
+
+    tnode->type = TimerNode::TYPE_USER;
+
+    if (persistent) {
+        ZVAL_LONG(fci->fci.params, tnode->id);
+    }
+
     RETURN_LONG(tnode->id);
 }
 
@@ -242,32 +259,46 @@ static PHP_FUNCTION(swoole_timer_tick) {
 }
 
 static PHP_FUNCTION(swoole_timer_exists) {
-    if (UNEXPECTED(!swoole_timer_is_available())) {
-        RETURN_FALSE;
-    }
     zend_long id;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    auto *tnode = swoole_timer_get(id);
+#ifdef _WIN64
+    if (sw_unlikely(id <= 0 || id > LONG_MAX)) {
+        RETURN_FALSE;
+    }
+#endif
+
+    if (sw_unlikely(!swoole_timer_is_available())) {
+        RETURN_FALSE;
+    }
+
+    auto *tnode = swoole_timer_get(static_cast<long>(id));
     RETURN_BOOL(tnode && !tnode->removed);
 }
 
 static PHP_FUNCTION(swoole_timer_info) {
-    if (UNEXPECTED(!swoole_timer_is_available())) {
-        RETURN_FALSE;
-    }
-
     zend_long id;
 
     ZEND_PARSE_PARAMETERS_START(1, 1)
     Z_PARAM_LONG(id)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    auto *tnode = swoole_timer_get(id);
-    if (UNEXPECTED(!tnode)) {
+#ifdef _WIN64
+    if (sw_unlikely(id <= 0 || id > LONG_MAX)) {
+        RETURN_NULL();
+    }
+#endif
+
+    if (sw_unlikely(!swoole_timer_is_available())) {
+        RETURN_NULL();
+    }
+
+    // On Win64, we need an explicit cast to avoid MSVC narrowing conversion warnings
+    auto *tnode = swoole_timer_get(static_cast<long>(id));
+    if (sw_unlikely(!tnode)) {
         RETURN_NULL();
     }
     array_init(return_value);
@@ -279,6 +310,7 @@ static PHP_FUNCTION(swoole_timer_info) {
 }
 
 static PHP_FUNCTION(swoole_timer_stats) {
+    ZEND_PARSE_PARAMETERS_NONE();
     array_init(return_value);
     if (swoole_timer_is_available()) {
         add_assoc_bool(return_value, "initialized", 1);
@@ -292,9 +324,11 @@ static PHP_FUNCTION(swoole_timer_stats) {
 }
 
 static PHP_FUNCTION(swoole_timer_list) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
     zval zlist;
     array_init(&zlist);
-    if (EXPECTED(SwooleTG.timer)) {
+    if (sw_likely(swoole_timer_is_available())) {
         for (auto &kv : SwooleTG.timer->get_map()) {
             TimerNode *tnode = kv.second;
             if (tnode->type == TimerNode::TYPE_USER) {
@@ -309,23 +343,31 @@ static PHP_FUNCTION(swoole_timer_list) {
 }
 
 static PHP_FUNCTION(swoole_timer_clear) {
-    if (UNEXPECTED(!SwooleTG.timer)) {
+    zend_long id;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+    Z_PARAM_LONG(id)
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+#ifdef _WIN64
+    if (sw_unlikely(id <= 0 || id > LONG_MAX)) {
         RETURN_FALSE;
-    } else {
-        zend_long id;
-
-        ZEND_PARSE_PARAMETERS_START(1, 1)
-        Z_PARAM_LONG(id)
-        ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
-
-        TimerNode *tnode = swoole_timer_get(id);
-        if (!tnode || tnode->type != TimerNode::TYPE_USER) {
-            RETURN_FALSE;
-        }
-        RETURN_BOOL(swoole_timer_del(tnode));
     }
+#endif
+
+    if (sw_unlikely(!swoole_timer_is_available())) {
+        RETURN_FALSE;
+    }
+
+    TimerNode *tnode = swoole_timer_get(static_cast<long>(id));
+    if (!tnode || tnode->type != TimerNode::TYPE_USER) {
+        RETURN_FALSE;
+    }
+
+    RETURN_BOOL(swoole_timer_del(tnode));
 }
 
 static PHP_FUNCTION(swoole_timer_clear_all) {
+    ZEND_PARSE_PARAMETERS_NONE();
     RETURN_BOOL(php_swoole_timer_clear_all());
 }
