@@ -281,6 +281,18 @@ static bool swoole_pgsql_has_waiter(const PGconn *conn) {
     return socket && socket->fd_type == SW_FD_CO_EVENT;
 }
 
+int swoole_pgsql_pollfd_for_ms(int fd, int events, int timeout) {
+    if (!swoole_pgsql_in_coroutine()) {
+        return php_pollfd_for_ms(fd, events, timeout);
+    }
+    // pgsqlGetNotify() only waits for readability on the socket owned by libpq.
+    int ready = System::wait_event(fd, SW_EVENT_READ, timeout / 1000.0);
+    if (ready < 0) {
+        return errno == ETIMEDOUT ? 0 : -1;
+    }
+    return POLLIN;
+}
+
 int swoole_pgsql_consume_input(PGconn *conn) {
     // Only the waiter may drain the socket. Its own reads call libpq directly.
     return !swoole_pgsql_has_waiter(conn) && PQconsumeInput(conn);

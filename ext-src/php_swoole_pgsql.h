@@ -68,6 +68,7 @@ extern const pdo_driver_t swoole_pdo_pgsql_driver;
 void swoole_pgsql_set_blocking(bool blocking);
 void swoole_pgsql_finish(PGconn *conn);
 int swoole_pgsql_consume_input(PGconn *conn);
+int swoole_pgsql_pollfd_for_ms(int fd, int events, int timeout);
 void swoole_pgsql_reset(PGconn *conn);
 ConnStatusType swoole_pgsql_status(const PGconn *conn);
 
@@ -105,6 +106,7 @@ PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 #endif
 
 #ifdef SW_USE_PGSQL_HOOK
+#define php_pollfd_for_ms swoole_pgsql_pollfd_for_ms
 #define PQconnectdb swoole_pgsql_connectdb
 #define PQconsumeInput swoole_pgsql_consume_input
 #define PQreset swoole_pgsql_reset
