@@ -80,6 +80,13 @@ bool php_swoole_pgsql_copy_start(pdo_dbh_t *dbh,
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction);
 int swoole_pgsql_get_copy_data(PGconn *conn, char **buffer, int async);
 int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length);
+#if PHP_VERSION_ID >= 80500
+#ifdef LIBPQ_HAS_ASYNC_CANCEL
+int swoole_pgsql_cancel(PGcancelConn *cancel, char *errbuf, int errbufsize);
+#else
+int swoole_pgsql_cancel(PGcancel *cancel, char *errbuf, int errbufsize);
+#endif
+#endif
 
 PGconn *swoole_pgsql_connectdb(const char *conninfo);
 PGresult *swoole_pgsql_prepare(
@@ -116,6 +123,17 @@ PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 #define PQexecParams swoole_pgsql_exec_params
 #define PQgetCopyData swoole_pgsql_get_copy_data
 #define PQputCopyData swoole_pgsql_put_copy_data
+
+#if PHP_VERSION_ID >= 80500
+#define PQcancel swoole_pgsql_cancel
+#ifdef LIBPQ_HAS_ASYNC_CANCEL
+// The nonblocking cancel API requires a PGcancelConn throughout the handle's lifetime.
+#define PGcancel PGcancelConn
+#define PQgetCancel PQcancelCreate
+#define PQfreeCancel PQcancelFinish
+#endif
+#endif
+
 #ifdef HAVE_PQCLOSEPREPARED
 #define PQclosePrepared swoole_pgsql_close_prepared
 #endif

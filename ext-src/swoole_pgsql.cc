@@ -426,6 +426,51 @@ int swoole_pgsql_put_copy_data(PGconn *conn, const char *buffer, int length) {
     return swoole_pgsql_copy_write(conn, [=]() { return PQputCopyData(conn, buffer, length); });
 }
 
+#if PHP_VERSION_ID >= 80500
+#ifdef LIBPQ_HAS_ASYNC_CANCEL
+int swoole_pgsql_cancel(PGcancelConn *cancel, char *, int) {
+    if (!swoole_pgsql_in_coroutine()) {
+        return PQcancelBlocking(cancel);
+    }
+
+    if (!PQcancelStart(cancel)) {
+        return 0;
+    }
+
+    // libpq requires waiting for writability before the first PQcancelPoll(), as if it returned PGRES_POLLING_WRITING.
+    int event = SW_EVENT_WRITE;
+    while (true) {
+        int fd = PQcancelSocket(cancel);
+        if (fd < 0 || System::wait_event(fd, event, -1) <= 0) {
+            return 0;
+        }
+
+        switch (PQcancelPoll(cancel)) {
+        case PGRES_POLLING_READING:
+            event = SW_EVENT_READ;
+            break;
+        case PGRES_POLLING_WRITING:
+            event = SW_EVENT_WRITE;
+            break;
+        case PGRES_POLLING_OK:
+            return 1;
+        case PGRES_POLLING_FAILED:
+        default:
+            return 0;
+        }
+    }
+}
+#else
+// libpq before 17 has no asynchronous cancellation API, so run PQcancel() in a worker thread.
+int swoole_pgsql_cancel(PGcancel *cancel, char *errbuf, int errbufsize) {
+    // Wait for the worker to finish before PDO frees the cancel handle.
+    int result = 0;
+    php_swoole_async(swoole_pgsql_blocking, [&]() { result = PQcancel(cancel, errbuf, errbufsize); });
+    return result;
+}
+#endif
+#endif
+
 bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction) {
     auto *conn = static_cast<pdo_pgsql_db_handle *>(dbh->driver_data)->server;
     auto end_copy = [conn]() { return PQputCopyEnd(conn, nullptr); };
