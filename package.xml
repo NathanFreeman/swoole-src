@@ -2693,6 +2693,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/cursor_scroll_redeclare.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/large_result_fetch_all.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_after_error.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_async.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_cleanup.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/lazy_fetch_copy.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/libpq_version.phpt" />
@@ -2709,6 +2710,7 @@
             <file role="test" name="tests/swoole_pdo_pgsql/result_memory_size.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/sleep.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/split_reply.phpt" />
+            <file role="test" name="tests/swoole_pdo_pgsql/split_reply_disconnect.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/split_reply_local.phpt" />
             <file role="test" name="tests/swoole_pdo_pgsql/transaction.phpt" />
             <file role="test" name="tests/swoole_pdo_sqlite/bug33841.phpt" />

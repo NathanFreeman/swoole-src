@@ -100,11 +100,17 @@ PGresult *swoole_pgsql_exec_params(PGconn *conn,
                                    const int *param_lengths,
                                    const int *param_formats,
                                    int result_format);
-#ifdef HAVE_PQCLOSEPREPARED
+#if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPREPARED)
 PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName);
 #endif
+
 #if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPORTAL)
 PGresult *swoole_pgsql_close_portal(PGconn *conn, const char *portal_name);
+#endif
+
+PGresult *swoole_pgsql_get_single_result(PGconn *conn, bool lazy);
+#if PHP_VERSION_ID >= 80500
+int swoole_pgsql_set_single_row_mode(PGconn *conn);
 #endif
 
 #ifdef SW_USE_PGSQL_HOOK
@@ -119,12 +125,22 @@ PGresult *swoole_pgsql_close_portal(PGconn *conn, const char *portal_name);
 #define PQexecParams swoole_pgsql_exec_params
 #define PQgetCopyData swoole_pgsql_get_copy_data
 #define PQputCopyData swoole_pgsql_put_copy_data
-#ifdef HAVE_PQCLOSEPREPARED
+
+#if PHP_VERSION_ID >= 80500
+// Flush pending query data here, after requesting single-row mode, so we only flush once per query.
+#define PQsetSingleRowMode swoole_pgsql_set_single_row_mode
+// PHP 8.5's PDO PostgreSQL driver calls PQgetResult() directly only for lazy queries.
+#define PQgetResult(conn) swoole_pgsql_get_single_result((conn), true)
+#endif
+
+#if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPREPARED)
 #define PQclosePrepared swoole_pgsql_close_prepared
 #endif
+
 #if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPORTAL)
 #define PQclosePortal swoole_pgsql_close_portal
 #endif
+
 #endif
 
 #if PHP_VERSION_ID >= 80500

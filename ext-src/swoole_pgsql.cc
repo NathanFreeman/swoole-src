@@ -130,12 +130,7 @@ static bool swoole_pgsql_wait_result(PGconn *conn) {
 
 static PGresult *swoole_pgsql_get_result(PGconn *conn) {
     PGresult *result, *last_result = nullptr;
-    while (swoole_pgsql_wait_result(conn)) {
-        swoole_trace_log(SW_TRACE_CO_PGSQL, "PQgetResult(conn=%p)", conn);
-        result = PQgetResult(conn);
-        if (!result) {
-            return last_result;
-        }
+    while ((result = swoole_pgsql_get_single_result(conn, false))) {
         PQclear(last_result);
         last_result = result;
         // Like PQexec(), stop at COPY: PQgetResult() keeps returning this result until the transfer is done
@@ -145,8 +140,12 @@ static PGresult *swoole_pgsql_get_result(PGconn *conn) {
         }
     }
 
-    PQclear(last_result);
-    return nullptr;
+    // Both EOF and I/O failure end the loop, so discard any earlier success if the read failed.
+    if (sw_unlikely(swoole_pgsql_has_io_error(conn))) {
+        PQclear(last_result);
+        return nullptr;
+    }
+    return last_result;
 }
 
 static PGresult *swoole_pgsql_get_result_after_send(PGconn *conn, int send_ret) {
@@ -284,6 +283,35 @@ static bool swoole_pgsql_has_waiter(const PGconn *conn) {
 int swoole_pgsql_consume_input(PGconn *conn) {
     // Only the waiter may drain the socket. Its own reads call libpq directly.
     return !swoole_pgsql_has_waiter(conn) && PQconsumeInput(conn);
+}
+
+#if PHP_VERSION_ID >= 80500
+int swoole_pgsql_set_single_row_mode(PGconn *conn) {
+    int ret = PQsetSingleRowMode(conn);
+
+    if (swoole_pgsql_in_coroutine() && swoole_pgsql_flush(conn) < 0) {
+        pgsql_io_errors.emplace(conn, PgsqlIoError{EIO, false});
+        return 0;
+    }
+    return ret;
+}
+#endif
+
+PGresult *swoole_pgsql_get_single_result(PGconn *conn, bool lazy) {
+    if (swoole_pgsql_has_io_error(conn) || swoole_pgsql_has_waiter(conn)) {
+        return nullptr;
+    }
+    if (!swoole_pgsql_wait_result(conn)) {
+        // Let the buffered reader distinguish a failed wait from the end of the result stream.
+        pgsql_io_errors.emplace(conn, PgsqlIoError{EIO, false});
+        if (!lazy) {
+            return nullptr;
+        }
+        // Return a fatal error because PDO treats a null result as normal end of data during lazy fetching.
+        return PQmakeEmptyPGresult(conn, PGRES_FATAL_ERROR);
+    }
+    swoole_trace_log(SW_TRACE_CO_PGSQL, "PQgetResult(conn=%p)", conn);
+    return PQgetResult(conn);
 }
 
 void swoole_pgsql_reset(PGconn *conn) {
@@ -453,7 +481,7 @@ bool php_swoole_pgsql_copy_complete(pdo_dbh_t *dbh, ExecStatusType direction) {
     }
 }
 
-#ifdef HAVE_PQCLOSEPREPARED
+#if PHP_VERSION_ID >= 80400 && defined(HAVE_PQCLOSEPREPARED)
 PGresult *swoole_pgsql_close_prepared(PGconn *conn, const char *stmtName) {
     return swoole_pgsql_get_result_after_send(conn, PQsendClosePrepared(conn, stmtName));
 }
